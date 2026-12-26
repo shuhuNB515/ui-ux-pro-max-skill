@@ -937,6 +937,27 @@ _DOMAIN_TIEBREAK_RANK = {
 }
 
 
+_HEX_COLOR_RE = re.compile(
+    r"(?<!\w)#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})(?!\w)",
+    re.IGNORECASE,
+)
+_NON_COLOR_HASH_PREFIX_RE = re.compile(
+    r"\b(?:pr|pull\s+request|issue|bug|ticket|mr|ref|order|invoice|case|item|step|"
+    r"page|line|row|col|no|num|number|id|room|apt|suite|unit|chapter|section|"
+    r"fig|figure|table|version|ver|build|release|episode|ep)(?:\.|:)?\s+$",
+    re.IGNORECASE,
+)
+
+
+def _contains_hex_color(text):
+    """Return True when text contains a valid CSS hex color literal (excluding refs like PR #420)."""
+    for match in _HEX_COLOR_RE.finditer(text):
+        if _NON_COLOR_HASH_PREFIX_RE.search(text[:match.start()]):
+            continue
+        return True
+    return False
+
+
 def detect_domain(query, return_scores=False):
     """Auto-detect the most relevant domain from query.
 
@@ -956,7 +977,7 @@ def detect_domain(query, return_scores=False):
                 specificity = max(1, len(kw.split()))
                 total += 2.0 * specificity if domain != "product" else specificity
         scores[domain] = total
-    if re.search(r"(?<!\w)#[0-9a-f]{3,8}(?!\w)", query_lower, re.IGNORECASE):
+    if _contains_hex_color(query_lower):
         scores["color"] += 2.0
 
     ranked = sorted(

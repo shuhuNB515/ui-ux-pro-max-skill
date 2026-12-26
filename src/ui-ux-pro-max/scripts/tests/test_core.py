@@ -283,7 +283,12 @@ class TestDomainDetection(unittest.TestCase):
 
     def test_hash_only_routes_color_for_a_valid_hex_literal(self):
         self.assertNotEqual(detect_domain("C# WPF desktop app"), "color")
-        self.assertEqual(detect_domain("use #ff00aa as the accent"), "color")
+        for invalid in ("#12345", "#1234567", "#123456789", "PR #420", "issue #2026", "issue: #2026", "bug #dead", "order #9999", "No. #420"):
+            with self.subTest(query=invalid):
+                self.assertNotEqual(detect_domain(invalid), "color")
+        for valid in ("#abc", "#333", "#abcd", "use #ff00aa as the accent", "#ff00aa80", "PR #420 accent #ff00aa"):
+            with self.subTest(query=valid):
+                self.assertEqual(detect_domain(valid), "color")
 
     def test_product_router_keeps_high_signal_service_aliases(self):
         self.assertEqual(detect_domain("beauty spa"), "product")
