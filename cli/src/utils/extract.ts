@@ -1,12 +1,11 @@
-import { mkdir, rm, access, cp, mkdtemp, readdir } from 'node:fs/promises';
+import { mkdir, rm, access, cp, copyFile, mkdtemp, readdir } from 'node:fs/promises';
 import { join, basename } from 'node:path';
-import { exec, execFile } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import type { AIType } from '../types/index.js';
 import { AI_FOLDERS } from '../types/index.js';
 
-const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
 
 const EXCLUDED_FILES = ['settings.local.json'];
@@ -41,6 +40,25 @@ async function exists(path: string): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+export async function copyTree(
+  sourcePath: string,
+  targetPath: string,
+  filterFn: (src: string) => boolean
+): Promise<void> {
+  await mkdir(targetPath, { recursive: true });
+  const entries = await readdir(sourcePath, { withFileTypes: true });
+  for (const entry of entries) {
+    const srcEntry = join(sourcePath, entry.name);
+    if (!filterFn(srcEntry)) continue;
+    const dstEntry = join(targetPath, entry.name);
+    if (entry.isDirectory()) {
+      await copyTree(srcEntry, dstEntry, filterFn);
+    } else if (entry.isFile()) {
+      await copyFile(srcEntry, dstEntry);
+    }
   }
 }
 
@@ -82,13 +100,9 @@ export async function copyFolders(
       await cp(sourcePath, targetPath, { recursive: true, filter: filterFn });
       copiedFolders.push(folder);
     } catch {
-      // Try shell fallback for older Node versions
+      // Fallback for older Node versions without invoking a shell (and keeping exclusions).
       try {
-        if (process.platform === 'win32') {
-          await execAsync(`xcopy "${sourcePath}" "${targetPath}" /E /I /Y`);
-        } else {
-          await execAsync(`cp -r "${sourcePath}/." "${targetPath}"`);
-        }
+        await copyTree(sourcePath, targetPath, filterFn);
         copiedFolders.push(folder);
       } catch {
         // Skip if copy fails
