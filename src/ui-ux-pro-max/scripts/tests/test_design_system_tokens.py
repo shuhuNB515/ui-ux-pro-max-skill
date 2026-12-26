@@ -160,6 +160,39 @@ class TokenExportTest(unittest.TestCase):
         css_vars = _parse_css_vars(format_tokens_css(dense))
         self.assertIn("--space-xs", css_vars)
 
+    def test_cyclic_token_references_do_not_recurse_forever(self):
+        from design_system import _resolve_token_reference
+
+        self_ref = {"color": {"a": {"$value": "{color.a}"}}}
+        self.assertEqual(_resolve_token_reference("{color.a}", self_ref), "{color.a}")
+
+        two_cycle = {
+            "color": {
+                "a": {"$value": "{color.b}"},
+                "b": {"$value": "{color.a}"},
+            }
+        }
+        self.assertEqual(_resolve_token_reference("{color.a}", two_cycle), "{color.a}")
+        css = format_tokens_css({"semantic": {"color": {"a": {"$value": "{color.a}"}}}, **self_ref})
+        self.assertIn("--color-a: {color.a};", css)
+
+        diamond = {
+            "color": {
+                "base": {"$value": 0},
+                "a": {"$value": "{color.base}"},
+                "b": {"$value": "{color.base}"},
+            },
+            "semantic": {
+                "color": {
+                    "x": {"$value": "{color.a}"},
+                    "y": {"$value": "{color.b}"},
+                }
+            },
+        }
+        css_vars = _parse_css_vars(format_tokens_css(diamond))
+        self.assertEqual(css_vars["--color-x"], "0")
+        self.assertEqual(css_vars["--color-y"], "0")
+
 
 class DarkModeTokenTest(unittest.TestCase):
     def test_dark_query_marks_mode_and_emits_dark_surfaces(self):
