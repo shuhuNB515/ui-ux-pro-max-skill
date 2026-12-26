@@ -53,8 +53,12 @@ export function getGitHubTokenGuidance(): string {
 function checkRateLimit(response: Response): void {
   const remaining = response.headers.get('x-ratelimit-remaining');
   if (response.status === 403 && remaining === '0') {
-    const resetTime = response.headers.get('x-ratelimit-reset');
-    const resetDate = resetTime ? new Date(parseInt(resetTime) * 1000).toLocaleTimeString() : 'unknown';
+    const resetTime = response.headers.get('x-ratelimit-reset')?.trim();
+    const resetSeconds = resetTime && /^\d+$/.test(resetTime) ? Number(resetTime) : Number.NaN;
+    const resetMs = resetSeconds * 1000;
+    const resetDate = Number.isFinite(resetMs) && !Number.isNaN(new Date(resetMs).getTime())
+      ? new Date(resetMs).toLocaleTimeString()
+      : 'unknown';
     throw new GitHubRateLimitError(
       `GitHub API rate limit exceeded. Resets at ${resetDate}.\n${getGitHubTokenGuidance()}`
     );
@@ -153,7 +157,7 @@ export async function downloadRelease(
 
 export function getAssetUrl(release: Release): string | null {
   // First try to find an uploaded ZIP asset
-  const asset = release.assets.find(a => a.name.endsWith('.zip'));
+  const asset = release.assets?.find(a => a.name.endsWith('.zip'));
   if (asset?.browser_download_url) {
     return asset.browser_download_url;
   }
@@ -161,7 +165,8 @@ export function getAssetUrl(release: Release): string | null {
   // Fall back to GitHub's auto-generated archive
   // Format: https://github.com/{owner}/{repo}/archive/refs/tags/{tag}.zip
   if (release.tag_name) {
-    return `https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/refs/tags/${release.tag_name}.zip`;
+    const encodedTag = release.tag_name.split('/').map(encodeURIComponent).join('/');
+    return `https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/refs/tags/${encodedTag}.zip`;
   }
 
   return null;
