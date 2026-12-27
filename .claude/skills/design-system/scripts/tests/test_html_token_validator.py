@@ -126,3 +126,46 @@ def test_style_markup_in_comments_and_script_strings_is_ignored():
     <script>const sample = '<b style="color: #def">';</script>
     <style>b { color: #123; }</style>"""
     assert _hex_errors(html) == ["Hardcoded hex color in <style>: #123"]
+
+
+def test_var_fallback_does_not_exempt_other_declarations_in_same_style_block():
+    html = (
+        "<style>"
+        ".a { color: var(--color-link, #abc); }"
+        ".b { background: #abc; }"
+        "</style>"
+        '<div style="color: var(--color-link, #def); background: #def">x</div>'
+    )
+    assert _hex_errors(html) == [
+        "Hardcoded hex color in <style>: #abc",
+        "Hardcoded hex color in inline style: #def",
+    ]
+
+
+def test_var_fallback_supports_nested_color_functions():
+    html = (
+        '<link rel="stylesheet" href="design-tokens.css">'
+        "<style>"
+        ".ok { color: var(--color-primary, rgb(59, 130, 246)); background: var(--color-bg, hsl(210, 100%, 50%)); }"
+        ".bad { color: rgb(59, 130, 246); }"
+        "</style>"
+    )
+    result = validator.validate_html(html, Path("slide.html"))
+    assert result.errors == ["Hardcoded rgb color in <style>: rgb(59, 130, 246)"]
+
+
+def test_external_url_exception_only_exempts_matches_inside_that_url():
+    html = (
+        '<link rel="stylesheet" href="design-tokens.css">'
+        "<style>"
+        '.hero { background-image: url("https://unsplash.com/photo?bg=#123"); color: #ff0000; font-family: Arial; }'
+        "/* https://pexels.com */ .other { color: #00ff00; }"
+        "</style>"
+    )
+    result = validator.validate_html(html, Path("slide.html"))
+    assert result.errors == [
+        "Hardcoded hex color in <style>: #ff0000",
+        "Hardcoded hex color in <style>: #00ff00",
+        "Hardcoded hardcoded font in <style>: font-family: Arial",
+    ]
+

@@ -172,14 +172,123 @@ class _StyleParser(HTMLParser):
             self.sections.append((f'<{self.block}>', data))
 
 
+def _iter_function_spans(content: str, func_name: str):
+    """Yield (start, end) spans for balanced `<func_name>(...)` calls in CSS."""
+    target = func_name.lower()
+    n = len(content)
+    i = 0
+    stack = []
+    while i < n:
+        ch = content[i]
+        if ch == '/' and i + 1 < n and content[i + 1] == '*':
+            end_comment = content.find('*/', i + 2)
+            i = n if end_comment == -1 else end_comment + 2
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            i += 1
+            while i < n:
+                if content[i] == '\\' and i + 1 < n:
+                    i += 2
+                    continue
+                if content[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == '(':
+            name_start = i
+            while name_start > 0 and (content[name_start - 1].isalnum() or content[name_start - 1] in '-_'):
+                name_start -= 1
+            stack.append((content[name_start:i].lower(), name_start))
+            i += 1
+            continue
+        if ch == ')':
+            if stack:
+                name, call_start = stack.pop()
+                if name == target:
+                    yield call_start, i + 1
+            i += 1
+            continue
+        i += 1
+
+
+def _iter_at_import_spans(content: str):
+    """Yield (start, end) spans for `@import ...;` statements outside CSS comments."""
+    n = len(content)
+    i = 0
+    while i < n:
+        ch = content[i]
+        if ch == '/' and i + 1 < n and content[i + 1] == '*':
+            end_comment = content.find('*/', i + 2)
+            i = n if end_comment == -1 else end_comment + 2
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            i += 1
+            while i < n:
+                if content[i] == '\\' and i + 1 < n:
+                    i += 2
+                    continue
+                if content[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == '@' and content[i:i + 7].lower() == '@import' and (
+            i + 7 == n or not (content[i + 7].isalnum() or content[i + 7] in '-_')
+        ):
+            start = i
+            i += 7
+            while i < n:
+                c = content[i]
+                if c in ('"', "'"):
+                    q = c
+                    i += 1
+                    while i < n:
+                        if content[i] == '\\' and i + 1 < n:
+                            i += 2
+                            continue
+                        if content[i] == q:
+                            i += 1
+                            break
+                        i += 1
+                    continue
+                if c == ';':
+                    i += 1
+                    break
+                if c in ('\n', '{', '}'):
+                    break
+                i += 1
+            yield start, i
+            continue
+        i += 1
+
+
+def _enclosing_span(spans: List[Tuple[int, int]], start: int, end: int) -> Optional[Tuple[int, int]]:
+    """Return the first span that strictly encloses [start, end), or None."""
+    for span_start, span_end in spans:
+        if span_start < start and end <= span_end:
+            return span_start, span_end
+    return None
+
+
 def _check_section(content: str, location: str, result: ValidationResult, verbose: bool) -> None:
     if location == '<script>' and not verbose:
         return
+    var_spans = list(_iter_function_spans(content, 'var'))
+    external_spans = [
+        span for span in (
+            list(_iter_function_spans(content, 'url'))
+            + list(_iter_at_import_spans(content))
+        )
+        if is_allowed_exception(content[span[0]:span[1]])
+    ]
     for pattern, description in FORBIDDEN_PATTERNS:
         for match in re.finditer(pattern, content):
             match_text = match.group()
             match_pos = match.start()
-            context = get_context(content, match_pos)
+            match_end = match.end()
 
             # Skip if in <script> block (Chart.js allowed)
             if location == '<script>':
@@ -190,8 +299,8 @@ def _check_section(content: str, location: str, result: ValidationResult, verbos
             if description == 'hardcoded font' and is_inside_block(content, match_pos, '@font-face', '}'):
                 continue
 
-            # Skip if in allowed exception context (external URLs)
-            if is_allowed_exception(context):
+            # Skip only when the match itself sits inside an allowed external url() or @import
+            if _enclosing_span(external_spans, match_pos, match_end) is not None:
                 if verbose:
                     result.add_warning(f"Allowed external: {match_text}")
                 continue
@@ -202,12 +311,9 @@ def _check_section(content: str, location: str, result: ValidationResult, verbos
                     result.add_warning(f"Allowed brand rgba: {match_text}")
                 continue
 
-            # Skip if part of var() reference (false positive)
-            if 'var(' in context and match_text in context:
-                # Check if it's a fallback value in var()
-                var_pattern = rf'var\([^)]*{re.escape(match_text)}[^)]*\)'
-                if re.search(var_pattern, context):
-                    continue
+            # Skip only when the match itself sits inside a var(...) fallback
+            if _enclosing_span(var_spans, match_pos, match_end) is not None:
+                continue
 
             result.add_error(f"Hardcoded {description} in {location}: {match_text}")
 
