@@ -269,6 +269,52 @@ class TestShadcnInstaller:
         installer.add_components(["button"])
         assert mock_run.call_args[0][0][1] == "shadcn@2.3.0"
 
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"devDependencies": {"shadcn": "^"}},
+            {"devDependencies": {"shadcn": "   "}},
+            {"dependencies": None, "devDependencies": {"shadcn": 123}},
+            ["not", "an", "object"],
+        ],
+    )
+    def test_malformed_package_json_version_falls_back_without_crashing(self, payload, temp_project):
+        """Empty prefix-only specs or non-dict package.json shapes fall back to the default version."""
+        (temp_project / "package.json").write_text(json.dumps(payload), encoding="utf-8")
+        installer = ShadcnInstaller(project_root=temp_project)
+        assert installer._get_shadcn_version() == "2.3.0"
+
+    @pytest.mark.parametrize("name", ["", "   ", "-y", "--yes", "--cwd=/tmp", " --overwrite"])
+    @patch("subprocess.run")
+    def test_add_components_rejects_empty_and_option_like_names(self, mock_run, name, temp_project):
+        """Empty or leading-dash component names must not be forwarded as shadcn CLI flags."""
+        installer = ShadcnInstaller(project_root=temp_project)
+        success, message = installer.add_components([name])
+
+        assert success is False
+        assert "Invalid component name" in message
+        mock_run.assert_not_called()
+
+    def test_get_installed_components_handles_null_aliases_and_rejects_traversal(self, tmp_path):
+        """Malformed components.json shapes and escaping aliases return [] without reading outside project_root."""
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "secret.tsx").write_text("export const Secret = () => {}")
+
+        project = tmp_path / "project"
+        project.mkdir()
+        installer = ShadcnInstaller(project_root=project)
+
+        for payload in (
+            {"aliases": None},
+            {"aliases": {"ui": None, "components": None}},
+            {"aliases": {"ui": "../outside"}},
+            {"aliases": {"ui": str(outside)}},
+            ["not-a-dict"],
+        ):
+            (project / "components.json").write_text(json.dumps(payload), encoding="utf-8")
+            assert installer.get_installed_components() == []
+
     @patch("subprocess.run")
     def test_add_components_subprocess_error(self, mock_run, temp_project):
         """Test component addition with subprocess error."""

@@ -59,11 +59,18 @@ class ShadcnInstaller:
         try:
             with open(self.components_json, encoding="utf-8") as f:
                 config = json.load(f)
+            if not isinstance(config, dict):
+                return []
 
-            aliases = config.get("aliases", {})
-            ui_alias = aliases.get("ui") or (
-                aliases.get("components", "components").rstrip("/") + "/ui"
-            )
+            aliases = config.get("aliases")
+            if not isinstance(aliases, dict):
+                aliases = {}
+            ui_alias = aliases.get("ui")
+            if not isinstance(ui_alias, str) or not ui_alias.strip():
+                components_alias = aliases.get("components")
+                if not isinstance(components_alias, str) or not components_alias.strip():
+                    components_alias = "components"
+                ui_alias = components_alias.rstrip("/") + "/ui"
             ui_dir = self._resolve_alias_dir(ui_alias)
 
             if ui_dir is None:
@@ -72,7 +79,7 @@ class ShadcnInstaller:
             # With "tsx": false, shadcn writes JavaScript components as .jsx.
             extension = "tsx" if config.get("tsx", True) else "jsx"
             return [f.stem for f in ui_dir.glob(f"*.{extension}") if f.is_file()]
-        except (json.JSONDecodeError, KeyError, OSError):
+        except (json.JSONDecodeError, KeyError, OSError, UnicodeDecodeError):
             return []
 
     def _resolve_alias_dir(self, alias: str) -> Optional[Path]:
@@ -81,9 +88,20 @@ class ShadcnInstaller:
         The "@/" and "~/" prefixes point at the project root, or at src/ when
         the project uses a src directory (the shadcn default for Next.js).
         """
-        relative = alias[2:] if alias[:2] in ("@/", "~/") else alias
+        if not isinstance(alias, str) or not alias.strip():
+            return None
+        relative = alias.strip()
+        if relative[:2] in ("@/", "~/"):
+            relative = relative[2:]
+        if Path(relative).is_absolute():
+            return None
+        root = self.project_root.resolve()
         for base in (self.project_root, self.project_root / "src"):
-            candidate = base / relative
+            candidate = (base / relative).resolve()
+            try:
+                candidate.relative_to(root)
+            except ValueError:
+                continue
             if candidate.is_dir():
                 return candidate
         return None
@@ -94,13 +112,18 @@ class ShadcnInstaller:
         if pkg_json.exists():
             try:
                 pkg = json.loads(pkg_json.read_text(encoding="utf-8"))
-                for section in ("dependencies", "devDependencies"):
-                    version = pkg.get(section, {}).get("shadcn")
-                    if version:
-                        version = version.lstrip("^~>=<").split()[0]
-                        if _SAFE_VERSION.match(version):
-                            return version
-            except (json.JSONDecodeError, KeyError):
+                if isinstance(pkg, dict):
+                    for section in ("dependencies", "devDependencies"):
+                        deps = pkg.get(section)
+                        if not isinstance(deps, dict):
+                            continue
+                        raw_version = deps.get("shadcn")
+                        if not isinstance(raw_version, str):
+                            continue
+                        tokens = raw_version.lstrip("^~>=<").split()
+                        if tokens and _SAFE_VERSION.match(tokens[0]):
+                            return tokens[0]
+            except (json.JSONDecodeError, KeyError, OSError, UnicodeDecodeError):
                 pass
         return "2.3.0"  # pinned fallback; update when newer stable release is needed
 
@@ -129,7 +152,13 @@ class ShadcnInstaller:
         if not components:
             return False, "No components specified"
 
-        invalid = [c for c in components if _UNSAFE_NAME.search(c)]
+        invalid = [
+            c for c in components
+            if not isinstance(c, str)
+            or not c.strip()
+            or c.strip().startswith("-")
+            or _UNSAFE_NAME.search(c)
+        ]
         if invalid:
             return False, f"Invalid component name: {invalid[0]!r}"
 
