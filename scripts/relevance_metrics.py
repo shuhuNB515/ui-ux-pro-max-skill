@@ -115,7 +115,7 @@ def validate_manifest(manifest, runtime_fingerprint, oracle_fingerprint=None):
         for name in ("calibration", "held_out")]
     for label, rules in rule_sets:
         for metric, rule in rules.items():
-            if set(rule) - {"floor", "tolerance"} or "floor" not in rule:
+            if not isinstance(rule, dict) or set(rule) - {"floor", "tolerance"} or "floor" not in rule:
                 errors.append(f"{label}.{metric}: rule allows only floor and tolerance")
                 continue
             floor, tolerance = rule.get("floor"), rule.get("tolerance", 0)
@@ -139,7 +139,10 @@ def _check_rules(report, rules, prefix=""):
     failures = []
     for metric, rule in rules["metrics"].items():
         value = report["metrics"].get(metric)
-        if value is None or value + rule.get("tolerance", 0) < rule["floor"]:
+        if (value is None or isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value + rule.get("tolerance", 0) < rule["floor"]):
             failures.append(f"{prefix}{metric}: {value!r} below floor {rule['floor']}")
     for sample, minimum in rules["sampleMinimums"].items():
         if report["samples"].get(sample, 0) < minimum:
