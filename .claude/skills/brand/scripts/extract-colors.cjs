@@ -29,7 +29,16 @@ const DEFAULT_GUIDELINES_PATH = "docs/brand-guidelines.md";
  */
 function extractHexColors(text) {
   const hexPattern = /#[0-9A-Fa-f]{6}\b/g;
-  return [...new Set(text.match(hexPattern) || [])];
+  const seen = new Set();
+  const colors = [];
+  for (const raw of text.match(hexPattern) || []) {
+    const upper = raw.toUpperCase();
+    if (!seen.has(upper)) {
+      seen.add(upper);
+      colors.push(upper);
+    }
+  }
+  return colors;
 }
 
 /**
@@ -54,12 +63,13 @@ function parseBrandColors(guidelinesPath) {
     all: [],
   };
 
-  // Extract colors from different sections
+  // Extract colors from different sections (stop at the next ## or ### heading,
+  // preserving #### subsections within a color group).
   const sections = [
-    { name: "primary", regex: /### Primary[\s\S]*?(?=###|##|$)/i },
-    { name: "secondary", regex: /### Secondary[\s\S]*?(?=###|##|$)/i },
-    { name: "neutral", regex: /### Neutral[\s\S]*?(?=###|##|$)/i },
-    { name: "semantic", regex: /### Semantic[\s\S]*?(?=###|##|$)/i },
+    { name: "primary", regex: /(?:^|\r?\n)###\s+Primary\b[\s\S]*?(?=\r?\n#{2,3}(?!#)\s|$)/i },
+    { name: "secondary", regex: /(?:^|\r?\n)###\s+Secondary\b[\s\S]*?(?=\r?\n#{2,3}(?!#)\s|$)/i },
+    { name: "neutral", regex: /(?:^|\r?\n)###\s+Neutral\b[\s\S]*?(?=\r?\n#{2,3}(?!#)\s|$)/i },
+    { name: "semantic", regex: /(?:^|\r?\n)###\s+Semantic\b[\s\S]*?(?=\r?\n#{2,3}(?!#)\s|$)/i },
   ];
 
   sections.forEach(({ name, regex }) => {
@@ -99,8 +109,10 @@ function rgbToHex(r, g, b) {
     "#" +
     [r, g, b]
       .map((x) => {
-        const hex = Math.round(x).toString(16);
-        return hex.length === 1 ? "0" + hex : hex;
+        const clamped = Number.isFinite(x)
+          ? Math.min(255, Math.max(0, Math.round(x)))
+          : 0;
+        return clamped.toString(16).padStart(2, "0");
       })
       .join("")
       .toUpperCase()
@@ -172,26 +184,30 @@ function generateImageMagickCommand(imagePath, numColors = 10) {
  * Parse ImageMagick histogram output to extract colors
  */
 function parseImageMagickOutput(output) {
-  const colors = [];
-  const lines = output.trim().split("\n");
+  const counts = new Map();
+  const lines = String(output || "").trim().split(/\r?\n/);
 
   lines.forEach((line) => {
     // Match pattern like: 12345: (255,128,64) #FF8040 srgb(255,128,64)
-    const hexMatch = line.match(/#([0-9A-Fa-f]{6})/);
+    // or RGBA: 12345: (255,128,64,255) #FF8040FF srgba(255,128,64,1)
+    const hexMatch = line.match(/#([0-9A-Fa-f]{6})([0-9A-Fa-f]{2})?\b/);
     const countMatch = line.match(/^\s*(\d+):/);
 
     if (hexMatch) {
-      colors.push({
-        hex: "#" + hexMatch[1].toUpperCase(),
-        count: countMatch ? parseInt(countMatch[1]) : 0,
-      });
+      // Skip fully transparent pixels (#RRGGBB00)
+      if (hexMatch[2] && hexMatch[2].toUpperCase() === "00") {
+        return;
+      }
+      const hex = "#" + hexMatch[1].toUpperCase();
+      const count = countMatch ? parseInt(countMatch[1], 10) : 0;
+      counts.set(hex, (counts.get(hex) || 0) + count);
     }
   });
 
   // Sort by count (most common first)
-  colors.sort((a, b) => b.count - a.count);
-
-  return colors;
+  return [...counts.entries()]
+    .map(([hex, count]) => ({ hex, count }))
+    .sort((a, b) => b.count - a.count);
 }
 
 /**
@@ -234,13 +250,30 @@ function main() {
   const args = process.argv.slice(2);
   const jsonOutput = args.includes("--json");
   const showPalette = args.includes("--palette");
-  const brandFileIdx = args.indexOf("--brand-file");
-  const brandFile =
-    brandFileIdx !== -1 ? args[brandFileIdx + 1] : DEFAULT_GUIDELINES_PATH;
-  const brandFileValue = brandFileIdx !== -1 ? args[brandFileIdx + 1] : null;
-  const imagePath = args.find(
-    (a) => !a.startsWith("--") && a !== brandFileValue
-  );
+  let brandFile = DEFAULT_GUIDELINES_PATH;
+  let imagePath = null;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--brand-file") {
+      const next = args[i + 1];
+      if (!next || next.startsWith("--")) {
+        console.error("Error: --brand-file requires a path argument");
+        process.exit(1);
+      }
+      brandFile = next;
+      i++;
+    } else if (arg.startsWith("--brand-file=")) {
+      const value = arg.slice("--brand-file=".length);
+      if (!value) {
+        console.error("Error: --brand-file requires a path argument");
+        process.exit(1);
+      }
+      brandFile = value;
+    } else if (!arg.startsWith("--") && !imagePath) {
+      imagePath = arg;
+    }
+  }
 
   // Load brand palette
   const brandPalette = parseBrandColors(brandFile);
