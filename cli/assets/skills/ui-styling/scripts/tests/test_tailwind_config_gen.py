@@ -543,3 +543,88 @@ class TestGeneratedConfigIsValidJs:
             [node, "--check", str(path)], capture_output=True, text=True
         )
         assert result.returncode == 0, result.stderr
+
+
+class TestPluginAndCliSpecValidation:
+    """Regression guards for plugin allowlist bypasses and blank CLI specs."""
+
+    @pytest.mark.parametrize(
+        "plugin",
+        [
+            "tailwindcss-animate\n",
+            "@tailwindcss/typography\n",
+            "pkg/..",
+            "pkg/.",
+            "pkg/../evil",
+            "@scope/pkg/../../evil",
+            "pkg/./sub",
+            "",
+            None,
+        ],
+    )
+    def test_rejects_newline_traversal_and_non_string_plugin_names(self, plugin):
+        generator = TailwindConfigGenerator()
+        generator.add_plugins([plugin])
+        with pytest.raises(ValueError, match="Invalid plugin name"):
+            generator.generate_config_string()
+
+    @pytest.mark.parametrize(
+        "plugin",
+        [
+            "tailwindcss-animate",
+            "@tailwindcss/typography",
+            "@tailwindcss/forms/dist/index.js",
+            "pkg/v1.0/plugin",
+        ],
+    )
+    def test_accepts_valid_plugin_names_and_subpaths(self, plugin):
+        generator = TailwindConfigGenerator()
+        generator.add_plugins([plugin])
+        config = generator.generate_config_string()
+        assert f"require('{plugin}')" in config
+
+    @pytest.mark.parametrize(
+        "flag, spec",
+        [
+            ("--colors", ":#3b82f6"),
+            ("--colors", "brand:"),
+            ("--colors", " : "),
+            ("--spacing", ":4rem"),
+            ("--spacing", "navbar:"),
+            ("--breakpoints", ":1920px"),
+            ("--breakpoints", "3xl:"),
+            ("--fonts", ":Inter"),
+            ("--fonts", "sans:"),
+            ("--fonts", "sans:, ,"),
+        ],
+    )
+    def test_cli_rejects_empty_key_or_value_specs(self, tmp_path, flag, spec):
+        script = Path(__file__).parent.parent / "tailwind_config_gen.py"
+        result = subprocess.run(
+            [sys.executable, str(script), "--validate-only", flag, spec],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 1
+        assert "Invalid" in result.stderr
+
+    def test_cli_drops_blank_font_entries_between_commas(self, tmp_path):
+        script = Path(__file__).parent.parent / "tailwind_config_gen.py"
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(script),
+                "--validate-only",
+                "--fonts",
+                "sans:Inter, , sans-serif,",
+            ],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stderr
+        assert '"Inter"' in result.stdout
+        assert '"sans-serif"' in result.stdout
+        assert '""' not in result.stdout
+

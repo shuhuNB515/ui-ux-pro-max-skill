@@ -15,8 +15,11 @@ from typing import Any, Dict, List, Optional
 
 # Valid npm package name pattern: optional @scope/, then package name with
 # optional subpath. Only allows alphanumeric, hyphens, dots, underscores,
-# and forward slashes — no quotes, parens, or semicolons.
-_VALID_PLUGIN_NAME = re.compile(r'^(@[a-zA-Z0-9_-]+/)?[a-zA-Z0-9_-]+(/[a-zA-Z0-9_.-]+)*$')
+# and forward slashes — no quotes, parens, semicolons, trailing newlines,
+# or "." / ".." traversal segments.
+_VALID_PLUGIN_NAME = re.compile(
+    r'\A(@[a-zA-Z0-9_-]+/)?[a-zA-Z0-9_-]+(/(?!\.{1,2}(?:/|\Z))[a-zA-Z0-9_.-]+)*\Z'
+)
 _TAILWIND_CONFIG_NAMES = (
     "tailwind.config.js",
     "tailwind.config.cjs",
@@ -214,8 +217,6 @@ class TailwindConfigGenerator:
         """Generate TypeScript configuration."""
         plugins_str = self._format_plugins()
 
-        config_json = json.dumps(self.config, indent=2)
-
         # Remove plugin array from JSON (we'll add it with require())
         config_obj = self.config.copy()
         config_obj.pop("plugins", None)
@@ -258,7 +259,7 @@ module.exports = {{
 
         plugin_requires = []
         for plugin in self.config["plugins"]:
-            if not _VALID_PLUGIN_NAME.match(plugin):
+            if not isinstance(plugin, str) or not _VALID_PLUGIN_NAME.fullmatch(plugin):
                 raise ValueError(
                     f"Invalid plugin name: {plugin!r}. "
                     "Plugin names must be valid npm package names "
@@ -433,7 +434,9 @@ Examples:
         colors = {}
         for color_spec in args.colors:
             try:
-                name, value = color_spec.split(":", 1)
+                name, value = (part.strip() for part in color_spec.split(":", 1))
+                if not name or not value:
+                    raise ValueError
                 colors[name] = value
             except ValueError:
                 print(f"Invalid color spec: {color_spec}", file=sys.stderr)
@@ -445,8 +448,14 @@ Examples:
         fonts = {}
         for font_spec in args.fonts:
             try:
-                font_type, family = font_spec.split(":", 1)
-                fonts[font_type] = [f.strip().strip("'\"") for f in family.split(",")]
+                font_type, family = (part.strip() for part in font_spec.split(":", 1))
+                entries = [
+                    item for item in (f.strip().strip("'\"") for f in family.split(","))
+                    if item
+                ]
+                if not font_type or not entries:
+                    raise ValueError
+                fonts[font_type] = entries
             except ValueError:
                 print(f"Invalid font spec: {font_spec}", file=sys.stderr)
                 sys.exit(1)
@@ -457,7 +466,9 @@ Examples:
         spacing = {}
         for spacing_spec in args.spacing:
             try:
-                name, value = spacing_spec.split(":", 1)
+                name, value = (part.strip() for part in spacing_spec.split(":", 1))
+                if not name or not value:
+                    raise ValueError
                 spacing[name] = value
             except ValueError:
                 print(f"Invalid spacing spec: {spacing_spec}", file=sys.stderr)
@@ -469,7 +480,9 @@ Examples:
         breakpoints = {}
         for bp_spec in args.breakpoints:
             try:
-                name, width = bp_spec.split(":", 1)
+                name, width = (part.strip() for part in bp_spec.split(":", 1))
+                if not name or not width:
+                    raise ValueError
                 breakpoints[name] = width
             except ValueError:
                 print(f"Invalid breakpoint spec: {bp_spec}", file=sys.stderr)
