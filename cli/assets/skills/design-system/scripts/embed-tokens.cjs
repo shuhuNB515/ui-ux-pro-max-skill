@@ -29,14 +29,6 @@ function findProjectRoot(startDir) {
   return null;
 }
 
-const projectRoot = findProjectRoot(process.cwd());
-if (!projectRoot) {
-  console.error('Error: Could not find assets/design-tokens.css');
-  process.exit(1);
-}
-
-const tokensPath = path.join(projectRoot, 'assets', 'design-tokens.css');
-
 // Minimal tokens commonly used in infographics/slides
 const MINIMAL_TOKENS = [
   '--primitive-spacing-',
@@ -58,46 +50,85 @@ const MINIMAL_TOKENS = [
   '--card-',
 ];
 
-function extractTokens(css, minimal = false) {
-  // Extract :root block
-  const rootMatch = css.match(/:root\s*\{([^}]+)\}/g);
-  if (!rootMatch) return '';
-
-  let allVars = [];
-  for (const block of rootMatch) {
-    const vars = block.match(/--[\w-]+:\s*[^;]+;/g) || [];
-    allVars = allVars.concat(vars);
-  }
-
-  if (minimal) {
-    allVars = allVars.filter(v =>
-      MINIMAL_TOKENS.some(token => v.includes(token))
-    );
-  }
-
-  // Dedupe
-  allVars = [...new Set(allVars)];
-
-  return `:root {\n  ${allVars.join('\n  ')}\n}`;
+function stripCssComments(css) {
+  return css.replace(
+    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?(?:\*\/|$)/g,
+    match => (match.startsWith('/*') ? '' : match)
+  );
 }
 
-// Parse args
-const args = process.argv.slice(2);
-const minimal = args.includes('--minimal');
-const wrapStyle = args.includes('--style');
+function extractTokens(css, minimal = false) {
+  const cleaned = stripCssComments(css);
+  // Extract :root blocks (non-consuming lookbehind handles minified `:root{...}:root{...}`)
+  const rootBlocks = [];
+  const rootRegex = /(?<=^|[\s},]):root\s*\{([^}]+)\}/g;
+  let match;
+  while ((match = rootRegex.exec(cleaned)) !== null) {
+    rootBlocks.push(match[1]);
+  }
+  if (rootBlocks.length === 0) return '';
 
-try {
-  const css = fs.readFileSync(tokensPath, 'utf-8');
-  let output = extractTokens(css, minimal);
-
-  if (wrapStyle) {
-    output = `<style>\n/* Design Tokens (embedded for standalone HTML) */\n${output}\n</style>`;
-  } else {
-    output = `/* Design Tokens (embedded for standalone HTML) */\n${output}`;
+  const deduped = new Map();
+  for (const body of rootBlocks) {
+    const vars = body.match(/--[\w-]+:\s*[^;]+;/g) || [];
+    for (const rawDecl of vars) {
+      const colonIdx = rawDecl.indexOf(':');
+      const name = rawDecl.slice(0, colonIdx).trim();
+      const value = rawDecl.slice(colonIdx + 1, -1).trim();
+      if (minimal && !MINIMAL_TOKENS.some(prefix => name.startsWith(prefix))) {
+        continue;
+      }
+      // Keep the last cascade declaration for each custom property.
+      if (deduped.has(name)) {
+        deduped.delete(name);
+      }
+      deduped.set(name, `${name}: ${value};`);
+    }
   }
 
-  console.log(output);
-} catch (err) {
-  console.error(`Error reading tokens: ${err.message}`);
-  process.exit(1);
+  if (deduped.size === 0) return '';
+
+  return `:root {\n  ${[...deduped.values()].join('\n  ')}\n}`;
+}
+
+function main() {
+  const projectRoot = findProjectRoot(process.cwd());
+  if (!projectRoot) {
+    console.error('Error: Could not find assets/design-tokens.css');
+    process.exit(1);
+  }
+
+  const tokensPath = path.join(projectRoot, 'assets', 'design-tokens.css');
+
+  // Parse args
+  const args = process.argv.slice(2);
+  const minimal = args.includes('--minimal');
+  const wrapStyle = args.includes('--style');
+
+  try {
+    const css = fs.readFileSync(tokensPath, 'utf-8');
+    let output = extractTokens(css, minimal);
+
+    if (wrapStyle) {
+      output = `<style>\n/* Design Tokens (embedded for standalone HTML) */\n${output}\n</style>`;
+    } else {
+      output = `/* Design Tokens (embedded for standalone HTML) */\n${output}`;
+    }
+
+    console.log(output);
+  } catch (err) {
+    console.error(`Error reading tokens: ${err.message}`);
+    process.exit(1);
+  }
+}
+
+module.exports = {
+  MINIMAL_TOKENS,
+  findProjectRoot,
+  stripCssComments,
+  extractTokens,
+};
+
+if (require.main === module) {
+  main();
 }
