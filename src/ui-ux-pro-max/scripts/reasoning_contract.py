@@ -100,7 +100,7 @@ def _validate_action(action):
 
 def apply_decision_rules(rules, query):
     """Return deterministic mutations and an audit trail; never execute data."""
-    normalized = str(query or "").casefold()
+    normalized = " ".join(str(query or "").casefold().split())
     result = {"activated": [], "style_ids": [], "constraints": [],
               "pattern": None, "mode": None}
     for condition, actions in rules.items():
